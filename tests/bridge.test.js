@@ -372,3 +372,36 @@ test('SEC-15 failed/stalled jobs appear in diagnostics and recover',()=>{
   h.end('synthetic',false);h.begin('synthetic',1000);h.end('synthetic',false);assert.ok(h.status().includes('synthetic_failed'));
   h.begin('synthetic',1000);h.end('synthetic',true);assert.ok(!h.status().includes('synthetic_failed'));
 });
+
+test('Telegram long polling supports legacy AbortController and distinguishes timeout from shutdown',async(t)=>{
+  const http=require('node:http');
+  const {Telegraf}=require('telegraf');
+  const LegacyAbortController=require('abort-controller');
+  const instrument=require('../helpers/runtime/telegram');
+  const server=http.createServer((req,res)=>{
+    let body='';req.on('data',chunk=>body+=chunk);
+    req.on('end',()=>{
+      if(JSON.parse(body||'{}').offset===0){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ok:true,result:[]}));}
+      // Other requests deliberately remain open until the client aborts.
+    });
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();return new Promise(resolve=>server.close(resolve));});
+  const apiRoot='http://127.0.0.1:'+server.address().port;
+  const make=timeout=>{
+    const bot=new Telegraf('123:synthetic',{telegram:{apiRoot}});
+    instrument(bot.telegram,{pollTimeout:timeout,requestTimeout:timeout});return bot.telegram;
+  };
+  const tg=make(2000),legacy=new LegacyAbortController();
+  assert.deepEqual(await tg.callApi('getUpdates',{offset:0,timeout:50},legacy),[]);
+  assert.deepEqual(await tg.callApi('getUpdates',{offset:0},new AbortController()),[]);
+  const pending=tg.callApi('getUpdates',{offset:1},legacy);
+  setTimeout(()=>legacy.abort(),20);
+  await assert.rejects(pending,{name:'AbortError'});
+  const timed=make(60);
+  await assert.rejects(timed.callApi('getUpdates',{offset:1},new LegacyAbortController()),{name:'FetchError',code:'ETIMEDOUT'});
+  const m=require('../helpers/runtime/metrics').snapshot();
+  assert.equal(m.gauges.telegram_long_poll_active_requests,0);
+  assert.equal(m.gauges.telegram_poll_started_at,0);
+  assert.ok(m.counters.telegram_long_poll_timeouts>=1);
+});
