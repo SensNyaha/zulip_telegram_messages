@@ -8,5 +8,5 @@ module.exports=async(ctx,db)=>{
   d.subscribe(db,id,parsed);
   ctx.session=undefined;await ctx.persistSession?.();
   await ctx.reply((ru?'Подписка активна. Ежедневный отчёт: ':'Subscription active. Daily report: ')+parsed.time+' '+parsed.zone+'\n'+(ru?'Предупреждения приходят автоматически. /diagnosticsoff — отключить.':'Warnings are automatic. /diagnosticsoff to unsubscribe.'));
-  return ctx.reply(d.report(d.current(db),l));
+  return ctx.reply(d.report(d.current(db),l),require('../helpers/runtime/telegramHtml').options);
 };

@@ -77,31 +77,62 @@ function sample(db){
   return latest;
 }
 function report(s,lang,heading){
+  const {escape:e,bold:b,italic:i,code}=require('./telegramHtml');
   const ru=lang!=='eng',t=(a,b)=>ru?a:b;
+  const n=k=>s.c[k]||0,g=k=>s.g[k]||0;
   const issues={subsystems:t('сбой фоновых подсистем','background subsystem failure'),memory:t('память контейнера','container memory'),heap:t('куча V8','V8 heap'),eventloop:t('задержка event loop','event loop lag'),disk:t('место на диске','disk space'),poll:t('затянувшийся цикл опроса','stalled polling'),delivery:t('проблемная доставка','delivery problem'),growth:t('рост RSS за сутки','24h RSS growth'),zulip_errors:t('высокая доля ошибок Zulip','high Zulip error rate'),telegram_errors:t('высокая доля ошибок Telegram','high Telegram error rate')};
-  const n=k=>s.c[k]||0;
-  return [heading||t('Диагностика бота','Bot diagnostics'),
-    t('Состояние: ','Status: ')+(s.rawKey?s.rawKey.split(',').map(k=>issues[k]).join(', '):t('норма','normal')),
-    t('Аптайм: ','Uptime: ')+Math.floor(s.uptime/86400)+'d '+Math.floor(s.uptime/3600%24)+'h '+Math.floor(s.uptime/60%60)+'m',
-    'RSS: '+mb(s.rss)+' MB; peak: '+mb(s.peak)+' MB',
-    t('Изменение RSS за сутки: ','24h RSS change: ')+(s.trend==null?'n/a':(s.trend>=0?'+':'')+mb(s.trend)+' MB'),
-    'Heap: '+mb(s.heap)+' / '+mb(s.heapLimit)+' MB; external: '+mb(s.external)+' MB',
-    t('Память: ','Memory: ')+mb(s.memoryUsed)+' / '+mb(s.memoryLimit)+' MB ('+Math.round(100*s.memoryUsed/s.memoryLimit)+'%)',
-    'CPU: '+s.cpuPct.toFixed(1)+'%; event loop p99: '+s.lag.toFixed(1)+' ms',
-    t('Диск свободно: ','Disk free: ')+(s.diskFree===null?'n/a':mb(s.diskFree)+' MB')+'; SQLite: '+mb(s.dbSize)+' MB',
-    t('Пользователи: ','Users: ')+s.counts.users+'; '+t('активные ключи: ','verified: ')+s.counts.verified,
-    t('Активные запросы Zulip / Telegram: ','Active Zulip / Telegram requests: ')+(s.g.zulip_active_requests||0)+' / '+(s.g.telegram_active_requests||0),
-    t('Опросы / ошибки Zulip: ','Polls / Zulip errors: ')+n('poll_cycles')+' / '+n('zulip_api_errors'),
-    t('Активные обработчики: ','Active user handlers: ')+(s.g.active_users||0),
-    t('Telegram запросы / ошибки / 429: ','Telegram requests / errors / 429: ')+n('telegram_requests')+' / '+n('telegram_request_errors')+' / '+n('telegram_api_rate_limits'),
-    t('Telegram long polling: ','Telegram long polling: ')+n('telegram_long_poll_requests')+' / '+n('telegram_long_poll_request_errors')+t(' ошибок',' errors'),
-    t('Уведомления отправлено / удалено: ','Notifications sent / removed: ')+n('notifications_sent')+' / '+n('notifications_deleted'),
-    t('Ожидающие уведомления: ','Tracked notifications: ')+s.counts.notifications,
-    t('Проблемные доставки / ответы: ','Delivery / reply issues: ')+s.counts.deliveryIssues+' / '+s.counts.replyIssues,
-    t('Очередь очистки / лимит накопления: ','Cleanup queue / tracking limit: ')+(s.counts.cleanupQueue||0)+' / '+n('tracking_limit'),
-    t('Подсистемы: ','Subsystems: ')+(s.healthIssues?.join(', ')||t('норма','normal')),
-    t('Отклонено запросов / превышений лимитов: ','Rejected updates / action limits: ')+n('updates_rejected')+' / '+n('action_rate_limited'),
-    t('Счётчики с момента запуска.','Counters since process start.')].join('\n');
+  const problems=s.rawKey?s.rawKey.split(',').map(k=>issues[k]||k):[];
+  const memory=(used,total)=>{
+    const pct=Number.isFinite(used)&&Number.isFinite(total)&&total>0?Math.max(0,100*used/total):null;
+    const fill=pct===null?0:Math.min(10,Math.round(pct/10));
+    const bar='█'.repeat(fill)+'░'.repeat(10-fill);
+    return code(bar)+'  '+b(pct===null?'—':Math.round(pct)+'%')+'  ·  '+e(mb(used)+' / '+mb(total)+' MiB');
+  };
+  const group=(title,lines)=>[b(title),...lines].join('\n');
+  const val=(label,value)=>e(label)+'  '+b(value);
+  const bytes=v=>v==null?'—':mb(v)+' MiB';
+  const unit=(num,suffix)=>Number.isFinite(num)?num.toFixed(1)+' '+suffix:'—';
+  const day=Math.floor(s.uptime/86400),hours=Math.floor(s.uptime/3600%24),mins=Math.floor(s.uptime/60%60);
+  const uptime=(day?day+t(' д. ','d '):'')+hours+t(' ч. ','h ')+mins+t(' мин.','m');
+  const stamp=new Date(s.now).toISOString().slice(0,16).replace('T',' ')+' UTC';
+  const trend=s.trend==null?t('пока нет данных','not enough data'):(s.trend>=0?'+':'')+mb(s.trend)+' MiB';
+  const title=heading||t('Диагностика бота','Bot diagnostics');
+  const symbol=problems.length?'⚠️':'🟢';
+  const sections=[
+    b('📊 '+title)+'\n'+symbol+' '+b(problems.length?t('Требуется внимание','Needs attention'):t('Система в норме','All systems normal'))+
+      (problems.length?'\n'+e(problems.join(' · ')):'')+'\n'+i(stamp+'  ·  '+t('Аптайм: ','Uptime: ')+uptime),
+    group(t('🧠  ПАМЯТЬ','🧠  MEMORY'),[
+      e(t('Контейнер','Container'))+'\n'+memory(s.memoryUsed,s.memoryLimit),
+      e('V8 Heap')+'\n'+memory(s.heap,s.heapLimit),
+      val('RSS / '+t('пик','peak'),bytes(s.rss)+' / '+bytes(s.peak)),
+      val(t('RSS за 24 часа','RSS over 24h'),trend),
+      val(t('Внешняя память','External memory'),bytes(s.external))
+    ]),
+    group(t('⚙️  РЕСУРСЫ','⚙️  RESOURCES'),[
+      val('CPU',unit(s.cpuPct,'%'))+'  ·  '+val('Event loop p99',unit(s.lag,'ms')),
+      val(t('Свободно на диске','Disk free'),bytes(s.diskFree))+'  ·  '+val('SQLite',bytes(s.dbSize)),
+      val(t('Подсистемы','Subsystems'),s.healthIssues?.length?s.healthIssues.join(', '):t('норма','normal'))
+    ]),
+    group(t('👥  ПОЛЬЗОВАТЕЛИ','👥  USERS'),[
+      val(t('Всего','Total'),s.counts.users)+'  ·  '+val(t('Активные ключи','Verified keys'),s.counts.verified),
+      val(t('Активные обработчики','Active handlers'),g('active_users'))
+    ]),
+    group(t('🔗  СВЯЗЬ С API','🔗  API CONNECTIONS'),[
+      b('Zulip')+'  ·  '+val(t('Опросы','Polls'),n('poll_cycles'))+'  ·  '+val(t('Ошибки','Errors'),n('zulip_api_errors')),
+      b('Telegram')+'  ·  '+val(t('Запросы','Requests'),n('telegram_requests'))+'  ·  '+val(t('Ошибки','Errors'),n('telegram_request_errors'))+'  ·  '+val('429',n('telegram_api_rate_limits')),
+      b('Long polling')+'  ·  '+val(t('Циклы','Cycles'),n('telegram_long_poll_requests'))+'  ·  '+val(t('Ошибки','Errors'),n('telegram_long_poll_request_errors')),
+      val(t('Активные Zulip / Telegram','Active Zulip / Telegram'),g('zulip_active_requests')+' / '+g('telegram_active_requests'))
+    ]),
+    group(t('📨  УВЕДОМЛЕНИЯ','📨  NOTIFICATIONS'),[
+      val(t('Отправлено','Sent'),n('notifications_sent'))+'  ·  '+val(t('Удалено','Removed'),n('notifications_deleted')),
+      val(t('Отслеживается','Tracked'),s.counts.notifications),
+      val(t('Проблемные доставки / ответы','Delivery / reply issues'),s.counts.deliveryIssues+' / '+s.counts.replyIssues),
+      val(t('Очередь очистки','Cleanup queue'),s.counts.cleanupQueue||0)+'  ·  '+val(t('Лимит накопления','Tracking limit hits'),n('tracking_limit')),
+      val(t('Отклонено / лимиты','Rejected / rate limits'),n('updates_rejected')+' / '+n('action_rate_limited'))
+    ]),
+    i(t('Счётчики с момента запуска · Обновление /diagnosticsnow','Counters since process start · Refresh /diagnosticsnow'))
+  ];
+  return sections.join('\n\n');
 }
 function collect(db){
   if(!started){histogram.enable();started=true;}
@@ -115,7 +146,7 @@ async function deliver(db,bot,s){
   for(const row of db.prepare('SELECT * FROM DiagnosticSubscriptions ORDER BY user_id').all()){
     if(!allowed(db,row.user_id))continue;
     const lang=getLang(db,row.user_id),ru=lang!=='eng',clock=localClock(now,row.timezone);
-    const send=async text=>{try{await bot.telegram.sendMessage(row.user_id,text);return true;}catch{log('warn','diagnostic_delivery_failed',{userId:row.user_id});return false;}};
+    const send=async text=>{try{await bot.telegram.sendMessage(row.user_id,text,require('./telegramHtml').options);return true;}catch{log('warn','diagnostic_delivery_failed',{userId:row.user_id});return false;}};
     if(row.last_run_id&&row.last_run_id!==runId){
       if(await send(report(s,lang,ru?'Бот перезапустился':'Bot restarted')))db.prepare('UPDATE DiagnosticSubscriptions SET last_run_id=? WHERE user_id=?').run(runId,row.user_id);
     }else if(!row.last_run_id)db.prepare('UPDATE DiagnosticSubscriptions SET last_run_id=? WHERE user_id=?').run(runId,row.user_id);

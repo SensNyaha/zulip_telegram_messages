@@ -1,26 +1,46 @@
-Bot controls
+# 📘 ZULIP ↔ TELEGRAM
+Your messages and notifications in one chat.
 
-Register (/register)
-1. In Zulip, open Personal settings → Account & privacy → Manage API key. Copy your key and send it to the bot.
-2. Enter your Zulip account email.
-3. Enter the HTTPS address of an allowed Zulip server, for example https://zulip.example.org.
-4. The bot verifies your credentials and completes registration. If it restarts, select Register to resume the saved step.
+## 🔑 01 · Connect your account
+/register — Register
 
-Remove registration (/unregister) — remove your registration and its data.
-Check connection (/testrequest) — verify Zulip access and account status.
-Change API key (/changeapikey) — verify and replace your key.
-Pause notifications (/freeze) — temporarily disable notifications.
-Resume notifications (/unfreeze) — enable notifications again.
-Notification delay (/changetimeout) — set the unread notification delay in seconds (default: 300).
-Language / Язык (/switchlang) — switch between Russian and English.
-Deactivation alerts: on/off (/changefires) — toggle alerts about account deactivation.
-Cancel (/cancel) — end the current dialog.
-Main menu (/menu) — display the controls.
+1. In Zulip, open Personal settings → Account & privacy → Manage API key.
+2. Send your API key to the bot.
+3. Enter your email and the HTTPS address of an allowed Zulip server (e.g. https://zulip.example.org).
+4. Wait for confirmation.
 
-Notification buttons: mark as read, quick reply and reactions.
+**Bot restarted?** Select Register to resume the saved step.
 
-Diagnostics (/diagnostics) — subscribe to daily reports and warnings. Enter a time, e.g. 09:00 Europe/Samara.
-Current status (/diagnosticsnow) — receive the current report.
-Disable diagnostics (/diagnosticsoff) — unsubscribe.
+/testrequest — Check connection
+/changeapikey — Change API key
+/unregister — Remove registration and its data
 
-Reply — type a custom response to a specific notification. After successful submission, the bot marks the Zulip message read and deletes the reply and notification in Telegram where possible. /cancel abandons the draft.
+## 💬 02 · Messages & replies
+Each notification offers:
+**Mark as read** — mark the Zulip message read.
+**Reply: OK** — send a quick reply.
+**React: 👍** — add a reaction.
+**Reply** — write your own text.
+
+For a custom reply, select Reply and reply directly to the prompt or original notification within 15 minutes. After confirmed delivery, the bot marks the message read and removes related Telegram messages where the API permits.
+
+## 🔔 03 · Notifications
+/freeze — Pause notifications
+/unfreeze — Resume notifications
+/changetimeout — Notification delay in seconds (default: 300)
+/changefires — Account deactivation alerts: on/off
+
+## 📊 04 · Diagnostics
+/diagnosticsnow — Current status
+/diagnostics — Subscribe to reports and warnings
+/diagnosticsoff — Disable diagnostics
+
+Enter a report time, e.g. **09:00 Europe/Samara**. The server default timezone is used if omitted. Warnings are automatic.
+
+## ⚙️ 05 · Controls
+/menu — Main menu
+/switchlang — Russian / English
+/cancel — Cancel the current dialog
+/help — Open this guide
+
+Send a command or use the buttons in the main menu.

@@ -456,3 +456,51 @@ test('legacy import rejects invalid realms atomically and never opens a missing 
   assert.equal(fs.existsSync(path.join(dir,'missing.db')),false);
   assert.throws(()=>importer.run(to,to),/SOURCE_EQUALS_DESTINATION/);
 });
+
+test('formatted help supports both languages and safe Telegram HTML',async()=>{
+  const html=require('../helpers/runtime/telegramHtml');
+  assert.equal(html.renderHelp('# A & B\n**x < y**\n<a>'),'<b>A &amp; B</b>\n<b>x &lt; y</b>\n&lt;a&gt;');
+  const db=database(),help=require('../helpers/app/botCommands/help');
+  const sent=[];const ctx={chat:{id:123},reply:async(text,options)=>sent.push({text,options})};
+  await help(ctx,db);
+  db.prepare("INSERT INTO Langs(user_id,lang) VALUES (123,'eng')").run();await help(ctx,db);
+  assert.match(sent[0].text,/<b>🔑 01 · Подключение<\/b>/);
+  assert.match(sent[1].text,/<b>🔑 01 · Connect your account<\/b>/);
+  for(const item of sent){
+    assert.equal(item.options.parse_mode,'HTML');
+    assert.equal(item.options.link_preview_options.is_disabled,true);
+    assert.ok(item.text.length<4096);
+    for(const command of ['/register','/unregister','/diagnostics','/diagnosticsnow','/diagnosticsoff','/cancel'])assert.ok(item.text.includes(command));
+  }
+  db.close();
+});
+test('diagnostic dashboard escapes values, formats bars and retains all delivery paths',async(t)=>{
+  const d=require('../helpers/runtime/diagnostics'),db=database();t.after(()=>db.close());
+  user(db,555);
+  const s={...d.sample(db),now:Date.parse('2026-11-29T05:00:00Z'),memoryUsed:47*1048576,memoryLimit:512*1048576,heap:18*1048576,heapLimit:387*1048576,rawKey:'',alertKey:'',healthIssues:[]};
+  const normal=d.report(s,'rus');
+  assert.match(normal,/🟢 <b>Система в норме<\/b>/);
+  assert.match(normal,/<code>█░░░░░░░░░<\/code>  <b>9%<\/b>/);
+  assert.match(normal,/2026-11-29 05:00 UTC/);
+  const warned=d.report({...s,rawKey:'subsystems',healthIssues:['<bad>&state']},'eng','Warning <test>');
+  assert.match(warned,/⚠️ <b>Needs attention<\/b>/);
+  assert.ok(warned.includes('&lt;bad&gt;&amp;state'));assert.ok(warned.includes('Warning &lt;test&gt;'));
+  const sent=[];const ctx={from:{id:555},message:{text:'09:00 Europe/Samara'},reply:async(text,options)=>sent.push({text,options}),persistSession:async()=>{}};
+  await require('../helpers/app/botCommands/diagnosticsnow')(ctx,db);
+  await require('../dialogBranches/diagnostics')(ctx,db);
+  assert.equal(sent[0].options.parse_mode,'HTML');
+  assert.equal(sent.at(-1).options.parse_mode,'HTML');
+  d.subscribe(db,555,{time:'09:00',zone:'Europe/Samara'},new Date('2026-11-29T04:30:00Z'));
+  const reports=[],bot={telegram:{sendMessage:async(id,text,options)=>reports.push({id,text,options})}};
+  await d.deliver(db,bot,s);
+  await d.deliver(db,bot,{...s,rawKey:'memory',alertKey:'memory'});
+  await d.deliver(db,bot,s);
+  db.prepare("UPDATE DiagnosticSubscriptions SET last_run_id='previous-run' WHERE user_id=555").run();
+  await d.deliver(db,bot,s);
+  assert.equal(reports.length,4);
+  for(const r of reports){assert.equal(r.options.parse_mode,'HTML');assert.ok(r.text.length<4096);assert.ok(r.text.includes('<code>'));}
+  assert.match(reports[0].text,/Ежедневный отчёт/);
+  assert.match(reports[1].text,/Предупреждение/);
+  assert.match(reports[2].text,/нормализовалось/);
+  assert.match(reports[3].text,/перезапустился/);
+});
