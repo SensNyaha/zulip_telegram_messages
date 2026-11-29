@@ -1,41 +1,23 @@
-const getZulipCredentialsByUserId = require("../../sqlite/gettings/getZulipCredentialsByUserId");
-const markMessageIsRead = require("../../zulip/markMessageIsRead");
-const convertZulipCredentialsFromDbToRequest = require("../../zulip/convertZulipCredentialsFromDbToRequest");
-const markMessageWithEmoji = require("../../zulip/markMessageWithEmoji");
-const replyWithQuotedMessage = require("../../zulip/replyWithQuotedMessage");
-const deleteTelegramMessageAndNotification = require("../processing/deleteTelegramMessageAndNotification");
-
-
-const callbackQueryEvent = async (ctx, db, bot) => {
-    const query = ctx.update.callback_query
-
-    const authorId = query.from.id;
-    const data = query.data;
-    const telegramMessageId = query.message.message_id;
-
-    const [zulipMessageId, reaction] = data.split("___")
-    const [reactionType, reactionValue] = reaction.split(": ")
-
-    const userZulipCredentials = getZulipCredentialsByUserId(db, authorId);
-
-    if (reactionType === "Read") {
-        const result = await markMessageIsRead(convertZulipCredentialsFromDbToRequest(userZulipCredentials), +zulipMessageId);
-        if (result && result.result === "success") {
-            deleteTelegramMessageAndNotification(db, bot, authorId, {telegram_notify_id: telegramMessageId, zulip_message_id: zulipMessageId})
-        }
-    } else if (reactionType === "React") {
-        const result1 = await markMessageIsRead(convertZulipCredentialsFromDbToRequest(userZulipCredentials), +zulipMessageId);
-        const result2 = await markMessageWithEmoji(convertZulipCredentialsFromDbToRequest(userZulipCredentials), +zulipMessageId, reactionValue)
-        if (result1 && result1.result === "success" && result2 && result2.result === "success") {
-            deleteTelegramMessageAndNotification(db, bot, authorId, {telegram_notify_id: telegramMessageId, zulip_message_id: zulipMessageId})
-        }
-    } else if (reactionType === "Reply") {
-        const result1 = await markMessageIsRead(convertZulipCredentialsFromDbToRequest(userZulipCredentials), +zulipMessageId);
-        const result2 = await replyWithQuotedMessage(convertZulipCredentialsFromDbToRequest(userZulipCredentials), +zulipMessageId, reactionValue);
-        if (result1 && result1.result === "success" && result2 && result2.result === "success") {
-            deleteTelegramMessageAndNotification(db, bot, authorId, {telegram_notify_id: telegramMessageId, zulip_message_id: zulipMessageId})
-        }
-    }
-}
-
-module.exports = callbackQueryEvent
+const getCredentials=require('../../sqlite/gettings/getZulipCredentialsByUserId');
+const getReactions=require('../../sqlite/gettings/getUserFastReactions');
+const getLang=require('../../sqlite/gettings/getUserLang');
+const getKeyboard=require('../processing/createNotificationReplyKeyboard');
+const replyJobs=require('../../runtime/replyJobs');
+const {actionAllowed}=require('../../runtime/limits');
+module.exports=async(ctx,db,bot)=>{
+  const q=ctx.callbackQuery;
+  if(!q?.message||q.message.chat.type!=='private'||q.message.chat.id!==q.from.id)return;
+  const id=q.from.id,tg=q.message.message_id;
+  const match=/^(\d+)___(Read|React|Reply|ReplyText): (.+)$/.exec(q.data||'');
+  const n=match&&db.prepare('SELECT * FROM NotifiedMessages WHERE user_id=? AND zulip_message_id=? AND telegram_notify_id=?').get(id,Number(match[1]),tg);
+  const c=getCredentials(db,id);
+  if(!n||!c?.verified||!actionAllowed(id,'reply')){await ctx.answerCbQuery('Unavailable').catch(()=>{});return;}
+  const reactions=getReactions(db,id);
+  const buttons=getKeyboard(db,n.zulip_message_id,reactions||{reaction_1:0,reaction_2:1,reaction_3:2,reaction_4:3},getLang(db,id)).reply_markup?.inline_keyboard.flat()||[];
+  // Legacy OK-hand reaction is accepted only for users whose configured button was replaced.
+  const legacy=match[2]==='React'&&match[3]==='ok'&&buttons.some(b=>b.callback_data===n.zulip_message_id+'___ReplyText: custom');
+  if(!legacy&&!buttons.some(b=>b.callback_data===q.data)){await ctx.answerCbQuery('Unavailable').catch(()=>{});return;}
+  await ctx.answerCbQuery().catch(()=>{});
+  if(match[2]==='ReplyText')return replyJobs.start(ctx,db,n,c);
+  return replyJobs.quick(ctx,db,bot,n,c,match[2],match[3]);
+};

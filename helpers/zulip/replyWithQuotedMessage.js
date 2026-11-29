@@ -1,58 +1,10 @@
-const zulipInit = require('zulip-js');
-const markMessageIsRead = require("./markMessageIsRead");
-
-async function replyWithQuotedMessage(zuliprcObj, messageId, reply) {
-    try {
-        const zulip = await zulipInit(zuliprcObj);
-        const messageInfo = await zulip.messages.retrieve({
-            anchor: messageId,
-            num_before: 0,
-            num_after: 0,
-            apply_markdown: false
-        });
-        const message = messageInfo.messages[0];
-        if (!message) {
-            throw new Error('Сообщение не найдено');
-        }
-
-        let sendParams;
-        if (message.type === 'stream') {
-            const replyMessageContent = ``+
-                `@_**${message.sender_full_name}|${message.sender_id}** [писал/а](${zuliprcObj.realm}#narrow/channel/${message.display_recipient}/topic/${message.subject}/near/${message.id}):\n` +
-                `\`\`\`quote\n` +
-                `${message.content}\n` +
-                `\`\`\`\n` +
-                `${reply}`;
-            sendParams = {
-                to: message.stream_id,
-                type: 'stream',
-                subject: message.subject,
-                content: replyMessageContent
-            };
-        } else if (message.type === 'private') {
-            const replyMessageContent = ``+
-                `@_**${message.sender_full_name}|${message.sender_id}** [писал/а](${zuliprcObj.realm}#narrow/dm/${message.display_recipient[0].id},${message.display_recipient[1].id}-dm/near/${message.id}):\n` +
-                `\`\`\`quote\n` +
-                `${message.content}\n` +
-                `\`\`\`\n` +
-                `${reply}`;
-
-            sendParams = {
-                to: message.display_recipient.map(recipient => recipient.email),
-                type: 'private',
-                content: replyMessageContent
-            };
-        } else {
-            throw new Error('Неизвестный тип сообщения');
-        }
-
-        let response = await zulip.messages.send(sendParams);
-        let result = await markMessageIsRead(zuliprcObj, response.id);
-        return response
-    } catch (e) {
-        console.log(e)
-        return null
-    }
-}
-
-module.exports = replyWithQuotedMessage
+const {request}=require('./api');
+module.exports=async(c,id,reply)=>{
+  let m;
+  try { ({message:m}=await request(c,'messages/'+id,{apply_markdown:false})); }
+  catch(e){e.replyNotSent=true;throw e;}
+  if(!m||!['stream','private'].includes(m.type)){const e=new Error('Message not found or unsupported');e.replyNotSent=true;throw e;}
+  const content='@_**'+m.sender_full_name+'|'+m.sender_id+'**\n'+String(m.content).split('\n').map(s=>'> '+s).join('\n')+'\n\n'+reply;
+  const params=m.type==='stream'?{type:'stream',to:m.stream_id,subject:m.subject,content}:{type:'private',to:m.display_recipient.map(r=>r.id),content};
+  return request(c,'messages',params,'POST');
+};

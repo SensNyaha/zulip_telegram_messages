@@ -1,27 +1,17 @@
-const initCtxSession = require("../../telegraf/initCtxSession");
-const getChatIdFromCtx = require("../../telegraf/getChatIdFromCtx");
-const isUserExist = require("../../sqlite/checkings/isUserExist");
-const {ALREADY_REGISTERED, REGISTER_MODE, ASK_APIKEY} = require("../../../messagesCatalog/messages.cat");
-const getUserLang = require("../../sqlite/gettings/getUserLang");
-
-const register = async(ctx, db) => {
-    if (isUserExist(db, getChatIdFromCtx(ctx))) {
-        await ctx.reply(ALREADY_REGISTERED[getUserLang(db, getChatIdFromCtx(ctx))]);
-        return;
-    }
-
-    initCtxSession(ctx, false)
-    if (ctx.session.currentStage === "register") {
-        ctx.reply(REGISTER_MODE[getUserLang(db, getChatIdFromCtx(ctx))]);
-    } else {
-        ctx.session.currentStage = "register"
-        ctx.session.currentStageInfo = {
-            apiKey: null,
-            username: null,
-            realm: null
-        }
-        ctx.reply(ASK_APIKEY[getUserLang(db, getChatIdFromCtx(ctx))])
-    }
-}
-
-module.exports = register;
+const init=require('../../telegraf/initCtxSession');
+const getId=require('../../telegraf/getChatIdFromCtx');
+const exists=require('../../sqlite/checkings/isUserExist');
+const {ALREADY_REGISTERED,ASK_APIKEY,ENTER_EMAIL,ENTER_ZULIP_URL}=require('../../../messagesCatalog/messages.cat');
+const getLang=require('../../sqlite/gettings/getUserLang');
+module.exports=async(ctx,db)=>{
+  const id=getId(ctx),lang=getLang(db,id);
+  if(exists(db,id)&&db.prepare('SELECT 1 FROM ZulipCredentials WHERE user_id=?').get(id)){await ctx.reply(ALREADY_REGISTERED[lang]);return;}
+  init(ctx,false);
+  if(ctx.session.currentStage!=='register'||!ctx.session.currentStageInfo){
+    ctx.session.currentStage='register';
+    ctx.session.currentStageInfo={apiKey:null,username:null,realm:null};
+  }
+  if(ctx.persistSession)await ctx.persistSession();
+  const s=ctx.session.currentStageInfo;
+  await ctx.reply((s.apiKey===null?ASK_APIKEY:s.username===null?ENTER_EMAIL:ENTER_ZULIP_URL)[lang]);
+};

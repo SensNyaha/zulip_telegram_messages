@@ -1,10 +1,8 @@
-const createNewUserLang = require("../../sqlite/creatings/createNewUserLang");
-const getChatIdFromCtx = require("../../telegraf/getChatIdFromCtx");
-const menu = require("./menu");
+const createLang=require('../../sqlite/creatings/createNewUserLang');
+const getChatId=require('../../telegraf/getChatIdFromCtx');
+const menu=require('./menu');
 
-const start = async(ctx, db) => {
-    createNewUserLang(db, getChatIdFromCtx(ctx))
-    menu(ctx);
-}
-
-module.exports = start;
+module.exports=async(ctx,db)=>{
+  createLang(db,getChatId(ctx));
+  await menu(ctx,db);
+};

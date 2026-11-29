@@ -11,7 +11,7 @@ const getUserLang = require("../helpers/sqlite/gettings/getUserLang");
 async function processChangeTimeout(ctx, db) {
     let newTimeout = getMessageFromCtx(ctx).text
 
-    if (isNaN(newTimeout)) {
+    if (typeof newTimeout !== "string" || !/^\d+$/.test(newTimeout.trim()) || !Number.isSafeInteger(Number(newTimeout)) || Number(newTimeout)>2592000) {
         ctx.reply(WRONG_SEC_INPUT[getUserLang(db, getChatIdFromCtx(ctx))]);
         return;
     }

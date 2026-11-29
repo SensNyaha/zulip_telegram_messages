@@ -1,29 +1,12 @@
-if docker ps -f name=redis | grep redis > /dev/null; then
-    echo "Контейнер redis запущен"
-else
-    echo "Контейнер redis не запущен"
-    docker run -d --name redis-container -p 6379:6379 redis
-fi
-if docker ps -f name=redis | grep redis > /dev/null; then
-    echo "Контейнер redis запущен"
-else
-    echo "Контейнер redis не запущен"
-    docker run -d --name redis-container -p 6379:6379 redis
-fi
-if docker ps -f name=redis | grep redis > /dev/null; then
-    echo "Контейнер redis запущен"
-else
-    echo "Контейнер redis не запущен"
-    docker run -d --name redis-container -p 6379:6379 redis
-fi
-
-# Получаем директорию, в которой находится скрипт
-SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-
-# Переходим в эту директорию
-echo "$SCRIPT_DIR"
-
-cd "$SCRIPT_DIR"
-
-npm i
-systemctl restart zulip_telegram_messages
+#!/usr/bin/env bash
+set -Eeuo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+for file in secrets/master_key secrets/telegram_bot_token; do
+  test -s "$file" || { echo "Missing required secret file: $file" >&2; exit 1; }
+done
+docker compose config --quiet
+docker compose build
+docker run --rm --network none zulip-telegram-bridge:local npm test
+# Check the actual runtime user can read both mounted secrets without exposing values.
+docker compose run --rm --no-deps --entrypoint node bot -e "require('./helpers/runtime/crypto').key();if(!require('./helpers/runtime/secrets').read('TG_BOT_KEY'))process.exit(1)"
+docker compose up -d --wait --wait-timeout 120

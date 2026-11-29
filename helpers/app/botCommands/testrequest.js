@@ -14,6 +14,7 @@ const testRequest = async(ctx, db) => {
         return;
     }
 
+    if(!require('../../runtime/limits').actionAllowed(getChatIdFromCtx(ctx),'verify'))return ctx.reply(getUserLang(db,getChatIdFromCtx(ctx))==='eng'?'Too many verification attempts.':'Слишком много попыток проверки.');
     initCtxSession(ctx, true);
     let foundUser = getUserById(db, getChatIdFromCtx(ctx));
     if (foundUser.isFrozen === 1) {

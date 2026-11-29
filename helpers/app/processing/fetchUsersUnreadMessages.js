@@ -1,30 +1,13 @@
-const zulipInit = require('zulip-js');
-const filterUsersMessagesFromResponse = require('./filterUsersMessagesFromResponse');
-
-async function fetchUsersUnreadMessages(zulipCredentials, count) {
-    try {
-        const zulip = await zulipInit(zulipCredentials);
-        const response = await zulip.messages.retrieve({
-            anchor: "newest",
-            num_before: count,
-            num_after: 0,
-            narrow: [
-                //{operator: 'is', operand: 'private'},
-                {operator: 'is', operand: 'unread'}
-            ],
-            apply_markdown: false
-        })
-        if (response.result !== "success") {
-            throw new Error("Error while fetching messages")
-        }
-
-        const filtered = filterUsersMessagesFromResponse(response.messages, zulipCredentials.username);
-
-        return filtered
-    } catch (e) {
-        console.log(zulipCredentials.username, e.message)
-        return null
-    }
+const {request}=require('../../zulip/api');
+const filter=require('./filterUsersMessagesFromResponse');
+const {number}=require('../../runtime/limits');
+async function page(credentials,anchor='newest',count=number('UNREAD_PAGE_SIZE',100,1,250)){
+  const data=await request(credentials,'messages',{anchor,num_before:count,num_after:0,include_anchor:false,narrow:[{operator:'is',operand:'unread'}],apply_markdown:false});
+  if(!Array.isArray(data.messages)||data.messages.length>count)throw new Error('Invalid unread page');
+  const raw=data.messages.filter(m=>Number.isSafeInteger(m.id));
+  const min=raw.reduce((n,m)=>Math.min(n,m.id),Infinity);
+  const next=data.found_oldest||raw.length<count||!Number.isFinite(min)||(typeof anchor==='number'&&min>=anchor)?'newest':min;
+  return {messages:filter(raw.sort((a,b)=>a.id-b.id),credentials.username),next};
 }
-
-module.exports = fetchUsersUnreadMessages
+module.exports=async(credentials,count)=> (await page(credentials,'newest',Math.min(count||100,250))).messages;
+module.exports.page=page;

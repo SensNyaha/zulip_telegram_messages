@@ -1,13 +1,9 @@
-const getChatIdFromCtx = require("../../telegraf/getChatIdFromCtx");
-const fs = require("node:fs");
-const {join} = require("node:path");
-
-const help = async(ctx, bot) => {
-    bot.telegram.sendMessage(getChatIdFromCtx(ctx), fs.readFileSync(join(process.cwd(), "help.md")), {
-        parse_mode: "Markdown",
-    }).catch((e) => {
-        console.log(e)
-    })
-}
-
-module.exports = help;
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const getLang=require('../../sqlite/gettings/getUserLang');
+module.exports=async(ctx,db)=>{
+  const lang=getLang(db,ctx.chat.id);
+  const filename=lang==='eng'?'help.en.md':'help.md';
+  const content=await fs.readFile(path.join(__dirname,'../../../',filename),'utf8');
+  return ctx.reply(content);
+};

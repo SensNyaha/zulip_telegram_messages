@@ -9,7 +9,7 @@ const getUserLang = require("../helpers/sqlite/gettings/getUserLang")
 const {NOT_REGISTERED, WRONG_API_KEY, SUCCESS_UPDATE_API_KEY, SMTHNG_WENT_WRONG} = require("../messagesCatalog/messages.cat");
 
 async function processChangeApiKey(ctx, db){
-    let newApiKey = getMessageFromCtx(ctx).text
+    let newApiKey = getMessageFromCtx(ctx).text; if (!newApiKey) return; await ctx.deleteMessage().catch(()=>{});
     let foundUserCredentials = getZulipCredentialsByUserId(db, getChatIdFromCtx(ctx))
 
     if (!foundUserCredentials) {
@@ -18,6 +18,7 @@ async function processChangeApiKey(ctx, db){
         return;
     }
 
+    if(!require('../helpers/runtime/limits').actionAllowed(getChatIdFromCtx(ctx),'verify'))return ctx.reply(getUserLang(db,getChatIdFromCtx(ctx))==='eng'?'Too many verification attempts.':'Слишком много попыток проверки.');
     const zulipVerifySuccess = await verifyZuliprcConfig({...foundUserCredentials, apiKey: newApiKey});
 
     if (!zulipVerifySuccess) {
