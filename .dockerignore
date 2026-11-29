@@ -1,0 +1,15 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!app.js
+!help.md
+!helpers/
+!helpers/**
+!dialogBranches/
+!dialogBranches/**
+!messagesCatalog/
+!messagesCatalog/**
+!tests/
+!tests/**
+!help.en.md

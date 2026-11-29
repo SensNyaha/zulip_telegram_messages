@@ -1,26 +1,2 @@
-const zulipInit = require('zulip-js');
-
-async function fetchLastUnreadMessages(zuliprcObj, count) {
-    try {
-        const zulip = await zulipInit(zuliprcObj);
-        const response = await zulip.messages.retrieve({
-            anchor: "newest",
-            num_before: count,
-            num_after: 0,
-            narrow: [
-                //{operator: 'is', operand: 'private'},
-                {operator: 'is', operand: 'unread'}
-            ]
-        })
-
-        if (response.result !== "success") {
-            throw new Error("Error while fetching messages")
-        }
-        return response.messages
-    } catch (e) {
-        console.log(e)
-        return null
-    }
-}
-
-module.exports = fetchLastUnreadMessages
+const {request}=require('./api');
+module.exports=async(c,count)=>{try{return (await request(c,'messages',{anchor:'newest',num_before:count,num_after:0,narrow:[{operator:'is',operand:'unread'}]})).messages;}catch{return null;}};

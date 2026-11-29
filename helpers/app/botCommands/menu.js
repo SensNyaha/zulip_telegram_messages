@@ -1,17 +1,9 @@
-const menu = async(ctx) => {
-    ctx.reply('Выберите действие [Choose action] :', {
-        reply_markup: {
-            keyboard: [
-                ["/help"],
-                ['/register', '/unregister'],
-                ["/testrequest", "/changeapikey"],
-                ["/freeze", "/unfreeze"],
-                ["/changetimeout", "/switchlang"],
-                ["/changefires", "/cancel"]
-            ],
-            resize_keyboard: true,
-        },
-    });
-}
+const getLang=require('../../sqlite/gettings/getUserLang');
+const {keyboard}=require('./commandCatalog');
 
-module.exports = menu;
+module.exports=async(ctx,db)=>{
+  const lang=getLang(db,ctx.chat.id);
+  return ctx.reply(lang==='eng'?'Choose an action:':'Выберите действие:',{
+    reply_markup:{keyboard:keyboard(lang),resize_keyboard:true,is_persistent:true}
+  });
+};

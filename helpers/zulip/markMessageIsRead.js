@@ -1,18 +1,2 @@
-const zulipInit = require('zulip-js');
-
-async function markMessageIsRead(zuliprcObj, messageId) {
-    try {
-        const zulip = await zulipInit(zuliprcObj);
-        const response = await zulip.messages.flags.add({
-            messages: [messageId],
-            flag: "read"
-        })
-
-        return response
-    } catch (e) {
-        console.log(e)
-        return null
-    }
-}
-
-module.exports = markMessageIsRead
+const {request}=require('./api');
+module.exports=async(c,id)=>request(c,'messages/flags',{messages:[id],op:'add',flag:'read'},'POST');

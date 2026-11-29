@@ -1,10 +1,2 @@
-function updateUserApiKey(db, userId, newApiKey) {
-    let result = db.prepare(`
-        UPDATE ZulipCredentials
-        SET api_key = ?, verified = 1
-        WHERE user_id = ?
-    `).run(newApiKey, userId);
-    return result.changes > 0
-}
-
-module.exports = updateUserApiKey
+const {encrypt} = require('../../runtime/crypto');
+module.exports = (db,userId,newApiKey) => db.prepare('UPDATE ZulipCredentials SET api_key=?, verified=1, failed_attempts=0 WHERE user_id=?').run(encrypt(newApiKey),userId).changes>0;
