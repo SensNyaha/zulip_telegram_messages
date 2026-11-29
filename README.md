@@ -1,39 +1,442 @@
-# Zulip Telegram Bridge v1.1.0
+# Zulip ↔ Telegram Bridge
 
-Telegram bot for unread Zulip notifications, quick replies/reactions, language settings and account-deactivation alerts.
+> **Корпоративные сообщения Zulip в Telegram.** Получайте уведомления, отвечайте на сообщения и контролируйте состояние сервиса из одного чата.
 
-## Minimal deployment (one container)
+![Version](https://img.shields.io/badge/version-1.1.0-2563eb) ![Node.js](https://img.shields.io/badge/Node.js-24-339933?logo=nodedotjs&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-Compose-2496ed?logo=docker&logoColor=white) ![SQLite](https://img.shields.io/badge/SQLite-storage-003b57?logo=sqlite&logoColor=white) ![AES](https://img.shields.io/badge/AES--256--GCM-encryption-475569) ![License](https://img.shields.io/badge/license-ISC-lightgrey)
 
-Docker Desktop or Docker Engine + Compose v2. Copy `.env.example` to `.env`. Set the allowed HTTPS Zulip realm(s) separated by commas. Store the Telegram token in `secrets/telegram_bot_token` and the stable 32-byte master key (64 hex characters) in `secrets/master_key`. Do not put secret values in the Compose environment.
+**Один контейнер · Без Redis · Постоянное хранилище SQLite · Русский и английский интерфейс**
 
-Generate the key locally, then keep it in a password manager or secret store:
-```bash
-node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+---
+
+## Содержание
+
+- [Возможности](#возможности)
+- [Архитектура](#архитектура)
+- [Установка и первый запуск](#установка-и-первый-запуск)
+- [Миграция старой базы](#миграция-старой-базы)
+- [Настройки](#настройки)
+- [Работа с ботом](#работа-с-ботом)
+- [Диагностика](#диагностика)
+- [Обновление и управление](#обновление-и-управление)
+- [Резервное копирование](#резервное-копирование)
+- [Устранение ошибок](#устранение-ошибок)
+- [Безопасность и ограничения](#безопасность-и-ограничения)
+- [Разработка](#разработка)
+
+## Возможности
+
+| Функция | Описание |
+| :--- | :--- |
+| Уведомления | Непрочитанные личные сообщения и сообщения каналов Zulip с настраиваемой задержкой. |
+| Ответы | Отметка прочтения, быстрый ответ `OK`, реакция и произвольный текст с цитатой. |
+| Регистрация | Собственная учётная запись Zulip для каждого пользователя; незавершённая регистрация сохраняется при перезапуске. |
+| Диагностика | Отчёты по запросу и ежедневно, предаварийные предупреждения, сообщения о восстановлении и перезапуске. |
+| Деактивации | Уведомления об изменениях активности сотрудников в пределах realm. |
+| Миграция | Одноразовый импорт старой SQLite-базы с шифрованием API-ключей и сохранением регистраций. |
+| Эксплуатация | Один Docker-контейнер, постоянный том, автоматический перезапуск, healthcheck, Prometheus-метрики. |
+
+## Архитектура
+
+```mermaid
+flowchart LR
+    U[Пользователь Telegram] <-->|Bot API| T[Telegram]
+    T <-->|HTTPS / Long Polling| B[Node.js 24 / Telegraf]
+    B <-->|HTTPS / REST API| Z[Zulip]
+    B <-->|Хранение и шифрование| D[(SQLite / bridge_data)]
+    S[Docker Secrets] --> B
+    B --> H[healthz / metrics]
 ```
 
-Restrict access to .env and the secret files; never commit them. The master key must remain the same across restarts. Losing it prevents recovery of encrypted data. See Security hardening below for permissions and migration.
+Бот инициирует исходящие подключения. Публичный HTTP-порт, webhook, Redis, PostgreSQL и отдельный веб-сервер не требуются. Порт диагностики публикуется только на `127.0.0.1:18081`.
+
+| Компонент | Назначение |
+| :--- | :--- |
+| `bot` | Сервис Docker Compose, обработка Telegram и опрос Zulip. |
+| `bridge_data` | Именованный том с базой `/data/sqlite3.db`. |
+| `secrets/` | Файлы токена Telegram и мастер-ключа, исключённые из Git и образа. |
+| `.env` | Несекретные параметры, разрешённые серверы и лимиты. |
+
+## Установка и первый запуск
+
+> **Обновляете старую версию?** Сначала прочитайте раздел [Миграция старой базы](#миграция-старой-базы). Не создавайте новый мастер-ключ для уже зашифрованной базы.
+
+### 1. Подготовить сервер
+
+Рекомендуемая среда — Linux с Docker Engine и Docker Compose v2. Для разработки подходит Docker Desktop. Требуется доступ к GitLab, Telegram API и Zulip; для первой сборки — также к Docker Hub, Debian и npm.
+
+Официальные инструкции установки Docker: [Debian](https://docs.docker.com/engine/install/debian/) · [Ubuntu](https://docs.docker.com/engine/install/ubuntu/) · [Docker Desktop](https://docs.docker.com/desktop/).
+
+Команды далее приведены для Linux и администратора (`root`). На обычной учётной записи используйте `sudo` там, где необходимы системные права.
 
 ```bash
-docker compose up -d --build --wait
-docker compose logs -f bot
-curl http://127.0.0.1:18081/healthz
+apt-get update
+apt-get install -y git openssl ca-certificates curl sqlite3
+docker version
+docker compose version
 ```
 
-SQLite is persisted in the named volume bridge_data. Do not use docker compose down -v. Only one bot instance should use this database and Telegram token. No Redis server or npm client is needed. The image runs as a non-root user and uses a read-only root filesystem.
+Стартовый лимит памяти контейнера — 512 МиБ, V8 Old Space — 384 МиБ. Хосту нужна дополнительная память и место для Docker, сборки и SQLite; эти лимиты не гарантируют обслуживание любого количества пользователей.
 
-## Sessions and message protection
+### 2. Скачать проект
 
-Registration is durable and resumes after restart, including after entering the API key and email. SESSION_TTL_SEC=0 disables expiration; positive values specify seconds. /cancel clears a dialog. AES-256-GCM protects keys, sessions and short-lived unread snapshots; per-user context separates snapshots. Snapshots expire after 10 minutes and are refreshed from Zulip, never treated as authority when offline. Telegram receives plaintext when notifications are sent; Telegram bot chats do not provide end-to-end encryption. SQLite metadata and historical plaintext backups are not encrypted by this feature.
+```bash
+git clone https://gitlab.sms-a.ru/sensnyaha/zulip_telegram_messages.git
+cd zulip_telegram_messages
+git switch main
+```
 
-## Upgrade from 1.0
+Для приватного репозитория понадобится штатная авторизация GitLab. Если проект уже клонирован, достаточно `git pull --ff-only origin main` из его каталога.
 
-1. Stop the old service before copying the existing database and importing sessions. Back up the entire SQLite database consistently (including WAL if applicable) and keep the original version and .env safely.
-2. On the old host, install dependencies with npm ci. Configure the new master key and realm allowlist in .env.
-3. Set SQLITE_PATH to the path of the copied database and LEGACY_REDIS_CONTAINER to the old Redis container (usually redis-zulip-msg). Run `node tools/legacy-redis/import-sessions.js`. It reads legacy telegraf:* session keys using redis-cli inside that container. It imports only active private-chat dialogs, does not overwrite existing sessions, and does not delete anything from Redis. For non-default authentication/connection settings adapt the migration CLI before running.
-4. Verify the migration counts and preserve the source Redis until successful end-to-end testing. Import the migrated SQLite file into the new Docker volume before launching the new bot; ensure ownership UID 1000 and permissions 0600. Do not start two bots with the same Telegram token.
-5. The startup migration encrypts old API keys and creates a unique notification index. Existing duplicate IDs are queued for cleanup. Keep the pre-upgrade backup; an old executable cannot read encrypted credentials or the new session storage.
+### 3. Получить токен Telegram
 
-## Development and verification
+Откройте официального [@BotFather](https://t.me/BotFather), отправьте `/newbot`, задайте имя и уникальный username. Сохраните выданный токен. Для существующего бота используйте прежний токен, чтобы сохранить доступ к его чатам и уведомлениям. Один токен должен обслуживаться только одним работающим экземпляром приложения.
+
+### 4. Настроить Zulip
+
+```bash
+test -e .env || cp .env.example .env
+chmod 600 .env
+nano .env
+```
+
+Укажите фактический адрес сервера (пример необходимо заменить):
+
+```dotenv
+ZULIP_ALLOWED_REALMS=https://zulip.example.org
+```
+
+Для нескольких серверов — список через запятую. Разрешены только точные HTTPS-origin, без путей вроде `/api/v1`, query и fragment. Пустой либо некорректный список не позволит запустить бот.
+
+### 5. Создать файловые секреты
+
+```bash
+umask 077
+mkdir -p secrets
+chmod 700 secrets
+```
+
+**Только для новой установки или миграции незашифрованной базы**, если мастер-ключ ещё не создан:
+
+```bash
+if [ ! -e secrets/master_key ]; then
+  openssl rand -hex 32 > secrets/master_key
+fi
+```
+
+Для существующей зашифрованной базы перенесите точное прежнее значение `CREDENTIALS_MASTER_KEY`. Не генерируйте другой ключ.
+
+```bash
+nano secrets/telegram_bot_token
+```
+
+Вставьте только токен, без `TG_BOT_KEY=`, кавычек и лишних строк. Файл `master_key` должен содержать 64 шестнадцатеричных символа. Compose монтирует оба файла в `/run/secrets`.
+
+```bash
+chown 1000:1000 secrets/master_key secrets/telegram_bot_token
+chmod 400 secrets/master_key secrets/telegram_bot_token
+chmod 700 secrets
+grep -Eq '^[0-9a-fA-F]{64}$' secrets/master_key \
+  && echo 'Master key: OK' || echo 'Master key: INVALID'
+test -s secrets/telegram_bot_token && echo 'Token file: OK'
+```
+
+Уберите старые значения `TG_BOT_KEY` и `CREDENTIALS_MASTER_KEY` из `.env`, предварительно убедившись, что их копии надёжно сохранены. Для rootless Docker/user namespace remapping учитывайте фактическое отображение UID; на Windows настройте права NTFS.
+
+### 6. Запустить
+
+```bash
+bash deploy.sh
+docker compose ps
+docker compose logs --tail=50 bot
+curl -fsS http://127.0.0.1:18081/healthz
+```
+
+Скрипт проверяет секреты и конфигурацию, собирает образ, запускает тесты в изолированном контейнере, проверяет читаемость секретов и запускает бот с ожиданием healthcheck.
+
+Ожидаемое состояние: `healthy`, событие `bot_started` в журнале и ответ:
+
+```json
+{"ready":true,"issues":[]}
+```
+
+Откройте бота в Telegram, выполните `/start`, зарегистрируйте тестовую учётную запись и проверьте реальное получение уведомлений и отправку ответа. Healthcheck и локальные тесты не заменяют такую проверку.
+
+## Миграция старой базы
+
+В версии 1.0 SQLite находилась в каталоге проекта (`sqlite3.db`), а новая версия хранит данные в томе `bridge_data`. Наличие новой пустой базы не означает, что исходная удалена.
+
+### 1. Остановить старый бот и сохранить данные
+
+Убедитесь, что legacy systemd/cron больше не запускает старую версию. Если использовался сервис `zulip_telegram_messages.service`, остановите его и отключите соответствующий старый автодеплой. Не останавливайте Redis до завершения необязательного импорта сессий.
+
+```bash
+ls -lh sqlite3.db*
+docker compose stop bot
+```
+
+Если новая версия уже использовалась, сначала сделайте резервную копию её базы ([инструкция](#резервное-копирование)). Сохраните старый оригинал, существующий мастер-ключ и токен. При миграции необходимо использовать того же Telegram-бота, поскольку идентификаторы старых уведомлений относятся к его чатам.
+
+### 2. Создать согласованную копию старой SQLite
+
+```bash
+umask 077
+mkdir -p migration
+chmod 700 migration
+SNAPSHOT="$PWD/migration/legacy-$(date +%Y%m%d-%H%M%S).sqlite3"
+sqlite3 -readonly sqlite3.db ".backup '$SNAPSHOT'"
+sqlite3 "$SNAPSHOT" 'PRAGMA journal_mode=DELETE; PRAGMA integrity_check;'
+chown 1000:1000 "$SNAPSHOT"
+chmod 400 "$SNAPSHOT"
+```
+
+Должно быть `delete` и `ok`. Используйте именно снимок, а не работающую базу с WAL. Оригинальный `sqlite3.db` не изменяется. Снимок содержит старые API-ключи в открытом виде — не передавайте его третьим лицам.
+
+### 3. Импортировать и запустить
+
+```bash
+bash deploy.sh --import-legacy "$SNAPSHOT"
+```
+
+Скрипт собирает образ и проверяет тесты, останавливает новый бот, монтирует снимок только для чтения, выполняет одноразовый импорт и запускает обычный сервис. При ошибке импорта обычный запуск не выполняется.
+
+Также можно запустить импорт отдельно, без запуска Telegram polling (после сборки образа и остановки бота):
+
+```bash
+docker compose build bot
+docker compose stop bot
+docker compose run --rm --no-deps \
+  -v "$SNAPSHOT:/legacy/sqlite3.db:ro" \
+  --entrypoint node bot app.js --import-legacy /legacy/sqlite3.db
+docker compose up -d --wait bot
+```
+
+В журнале успешного импорта появится событие `legacy_import_completed` со счётчиками:
+
+| Поле | Значение |
+| :--- | :--- |
+| `users` | Импортированные регистрации с зашифрованными API-ключами. |
+| `existingUsers` | Уже существующие в новой базе пользователи; их данные и история не перезаписываются. |
+| `incompleteUsers` | Старые пользователи без учётных данных Zulip, пропущенные при импорте. |
+| `notifications` | Перенесённые связи сообщений Zulip и уведомлений Telegram. |
+| `duplicates` | Дубли уведомлений, добавленные в очередь обработки. |
+| `legacyMemberRecords` | Записи прежнего архива деактиваций. |
+
+Импорт сохраняет Telegram ID, email, realm, статус проверки ключа, паузу, задержку, язык, быстрые реакции и подписку на деактивации. Старые API-ключи шифруются в AES-256-GCM. Известные уведомления продолжают отслеживаться. Повторный запуск не перезаписывает существующих пользователей. После миграции проверьте несколько реальных аккаунтов.
+
+Импорт транзакционный: ошибка проверки структуры, ключа или allowlist отменяет вставку данных. Если `LEGACY_REALM_NOT_ALLOWED`, добавьте законные HTTPS-адреса старых серверов в `.env` и повторите. Режим предназначен для старой схемы 1.0; базу новой версии с `AppMeta` восстанавливайте из резервной копии, а не через legacy import.
+
+**Ограничения:** старая база не содержала полный архив текстов переписки; перенести можно только реально сохранённые данные. Старые записи деактиваций не содержат realm и остаются архивом, а новая подсистема заново формирует baseline. Старые сессии регистрации находились в Redis, а не SQLite.
+
+### 4. Необязательный импорт Redis-сессий
+
+Если нужно сохранить незавершённые регистрации, используйте `tools/legacy-redis/import-sessions.js` до отключения старого Redis. Утилита запускается на хосте с Node.js ≥22, `npm ci` и Docker CLI, читает `telegraf:*` через `redis-cli` в старом контейнере. Она не изменяет Redis и не перезаписывает существующие сессии.
+
+Пример для отдельной уже перенесённой рабочей копии новой базы, при остановленном боте:
+
+```bash
+npm ci
+CREDENTIALS_MASTER_KEY_FILE="$PWD/secrets/master_key" \
+SQLITE_PATH=/secure/path/new-db-copy.sqlite3 \
+LEGACY_REDIS_CONTAINER=redis-zulip-msg \
+node tools/legacy-redis/import-sessions.js
+```
+
+Проверьте фактическое имя контейнера и доступ к Redis; при нестандартной авторизации потребуется адаптация утилиты. После успешного импорта восстановите обработанную согласованную копию в томе новой версии с UID 1000 и правами 0600. Не запускайте два экземпляра бота одновременно. Храните резервные копии до завершения проверки.
+
+## Настройки
+
+Все параметры доступны в [`.env.example`](.env.example). После изменения `.env` пересоздайте контейнер: `docker compose up -d --force-recreate --wait bot`.
+
+| Переменная | По умолчанию | Назначение |
+| :--- | :--- | :--- |
+| `ZULIP_ALLOWED_REALMS` | Обязательно | Список разрешённых HTTPS-origin. |
+| `POLL_CONCURRENCY` | 4 | Параллельная обработка пользователей. |
+| `SESSION_TTL_SEC` | 0 | TTL сессии, 0 — бессрочно; ответ на сообщение отдельно ограничен 15 минутами. |
+| `BOT_MEMORY_LIMIT` | 512m | Лимит памяти Docker. |
+| `BOT_HEAP_MB` | 384 | Лимит V8 Old Space, МиБ. |
+| `MAX_USER_HANDLERS` | 16 | Одновременные пользовательские обработчики. |
+| `USER_REQUESTS_PER_MIN` | 20 | Запросы на пользователя в минуту. |
+| `GLOBAL_REQUESTS_PER_MIN` | 300 | Общие запросы в минуту. |
+| `MAX_ZULIP_REQUESTS` | 8 | Параллельные запросы Zulip API. |
+| `VERIFY_REQUESTS_PER_10MIN` | 5 | Проверки ключа за 10 минут. |
+| `DIAGNOSTICS_REQUESTS_PER_MIN` | 3 | Запросы текущей диагностики в минуту. |
+| `REPLY_REQUESTS_PER_MIN` | 15 | Действия над сообщениями в минуту. |
+| `ZULIP_RESPONSE_MAX_BYTES` | 4194304 | Максимум байт HTTP-ответа (4 МиБ). |
+| `UNREAD_PAGE_SIZE` | 100 | Размер страницы непрочитанных сообщений. |
+| `MAX_NOTIFICATIONS_PER_CYCLE` | 20 | Уведомления на пользователя за цикл. |
+| `MAX_TRACKED_PER_USER` | 10000 | Лимит отслеживаемых уведомлений и незавершённых операций. |
+| `DIAGNOSTIC_TIMEZONE` | Europe/Samara | Часовой пояс ежедневных отчётов. |
+| `DIAGNOSTIC_USER_IDS` | Пусто | Список разрешённых Telegram ID; пусто — все подтверждённые пользователи. |
+| `DIAGNOSTIC_LAG_MS` | 500 | Порог задержки event loop p99, мс. |
+| `DIAGNOSTIC_POLL_STALL_SEC` | 300 | Порог длительности цикла опроса, сек. |
+| `DIAGNOSTIC_RSS_GROWTH_MB` | 128 | Порог роста RSS за сутки, МиБ. |
+
+## Работа с ботом
+
+**Регистрация:** `/start` → «Регистрация» → персональный API-ключ Zulip (личные настройки → учётная запись и конфиденциальность → управление API-ключом) → email → HTTPS-адрес сервера. При перезапуске повторное нажатие «Регистрация» позволяет продолжить сохранённый этап.
+
+По умолчанию уведомления приходят после 300 секунд непрочитанного состояния. Опрос планируется через 5 секунд после завершения предыдущего цикла; фактическое время зависит от нагрузки.
+
+| Кнопка уведомления | Действие |
+| :--- | :--- |
+| **Прочитано** | Отметить сообщение прочитанным в Zulip. |
+| **Ответить: OK** | Отправить быстрый текстовый ответ. |
+| **Реакция: 👍** | Поставить реакцию. |
+| **Ответить** | Написать текст с цитированием исходного сообщения. |
+
+Для собственного ответа используйте явный Reply на приглашение или исходное уведомление в течение 15 минут. После подтверждённой отправки бот отмечает сообщение прочитанным и удаляет известные ему сообщения из Telegram, если это разрешает API. При ошибке отметки прочтения не повторяется уже подтверждённая отправка. Неоднозначные результаты автоматически не переотправляются.
+
+| Команда | Назначение |
+| :--- | :--- |
+| `/start`, `/menu`, `/help` | Начать работу, открыть меню, справка. |
+| `/register`, `/unregister` | Регистрация и удаление связанных данных. |
+| `/testrequest`, `/changeapikey` | Проверка связи и замена ключа. |
+| `/freeze`, `/unfreeze` | Пауза и возобновление уведомлений. |
+| `/changetimeout` | Задержка уведомлений, секунды. |
+| `/switchlang` | Русский / английский. |
+| `/changefires` | Уведомления о деактивациях. |
+| `/diagnostics` | Подписка / изменение расписания. |
+| `/diagnosticsnow` | Текущий отчёт. |
+| `/diagnosticsoff` | Отписка. |
+| `/cancel` | Отмена текущего диалога. |
+
+## Диагностика
+
+Отправьте `/diagnostics`, затем время, например `09:00 Europe/Samara`. Если часовой пояс не указан, используется `DIAGNOSTIC_TIMEZONE`. Подписка и расписание сохраняются при перезапуске.
+
+```text
+Ежедневный отчёт
+Состояние: норма
+Аптайм: 7d 4h 20m
+RSS: 112 MB; peak: 156 MB
+Изменение RSS за сутки: +3 MB
+Heap: 48 / 432 MB; external: 12 MB
+Память: 142 / 512 MB (28%)
+CPU: 1.4%; event loop p99: 21.3 ms
+Подсистемы: норма
+```
+
+Значения приведены для примера. Реальный отчёт также содержит диск, размер SQLite, пользователей, запросы и ошибки API, состояние доставки и очистки. Счётчики относятся к текущему процессу; история RSS/Heap собирается с шагом около пяти минут и хранится семь суток.
+
+| Условие предупреждения | Порог |
+| :--- | :--- |
+| Память контейнера / V8 Heap | ≥ 85% / ≥ 80% |
+| Рост RSS за сутки | ≥ 128 МиБ |
+| Event loop p99 | > 500 мс |
+| Диск | ≥ 90% занято или < 256 МиБ свободно |
+| Затянувшийся опрос | > 300 секунд |
+| Ошибки API | ≥ 50% при минимум пяти запросах за интервал |
+| Фоновые подсистемы / доставка | Обнаружена проблема |
+
+Замеры выполняются примерно каждые 30 секунд. Предупреждения требуют двух совпадающих замеров; сообщается об изменениях состояния, восстановлении и перезапуске. Суточный RSS-тренд появляется после накопления данных одного запуска. Полное падение процесса или отсутствие связи с Telegram не позволяет гарантировать предупреждение в момент аварии.
+
+```bash
+curl -fsS http://127.0.0.1:18081/healthz
+curl -fsS http://127.0.0.1:18081/metrics
+docker stats --no-stream
+```
+
+`/healthz` возвращает HTTP 200 при готовности и отсутствии выявленных проблем, иначе 503. `/metrics` — формат Prometheus. Не публикуйте эти эндпоинты в Интернет; они не требуют авторизации внутри доступной сети. Сам по себе статус `unhealthy` не приводит к перезапуску контейнера.
+
+## Обновление и управление
+
+Перед обновлением сделайте согласованную копию SQLite. Обычное обновление **не требует повторного legacy import**:
+
+```bash
+git status --short
+git switch main
+git pull --ff-only origin main
+bash deploy.sh
+docker compose ps
+```
+
+| Операция | Команда |
+| :--- | :--- |
+| Запустить | `docker compose up -d --wait` |
+| Остановить | `docker compose stop bot` |
+| Перезапустить | `docker compose restart bot` |
+| Журналы | `docker compose logs -f --tail=100 bot` |
+| Состояние | `docker compose ps` |
+| Обновление | `bash deploy.sh` |
+| Удалить контейнер и сеть, оставив данные | `docker compose down` |
+
+> **Не выполняйте `docker compose down -v`, `docker volume rm` или очистку неиспользуемых томов без проверки.** Том хранит пользовательские данные. Не запускайте одновременно старый systemd/cron-бот и Compose с одним токеном.
+
+## Резервное копирование
+
+Автоматического расписания бэкапов и автоматического rollback пока нет. Для ручной согласованной копии используйте SQLite Backup API из контейнера. Выполняйте в каталоге проекта; остановка сервиса временно приостанавливает доставку.
+
+```bash
+docker compose stop bot
+umask 077
+mkdir -p backups
+chmod 700 backups
+BACKUP_DIR="$PWD/backups/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$BACKUP_DIR"
+chown 1000:1000 "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
+docker compose run --rm --no-deps \
+  -v "$BACKUP_DIR:/backup" --entrypoint node bot -e '
+  const DB = require("better-sqlite3");
+  process.umask(0o077);
+  (async () => {
+    const db = new DB("/data/sqlite3.db", {readonly:true,fileMustExist:true});
+    try { await db.backup("/backup/sqlite3.db"); } finally { db.close(); }
+    const copy = new DB("/backup/sqlite3.db", {readonly:true,fileMustExist:true});
+    try {
+      if (copy.pragma("integrity_check", {simple:true}) !== "ok") throw Error();
+      console.log("BACKUP_OK");
+    } finally { copy.close(); }
+  })().catch(() => { console.error("BACKUP_FAILED"); process.exit(1); });'
+```
+
+После `BACKUP_OK` запустите бот или выполните обновление. Если копирование не удалось, не продолжайте рискованное изменение базы.
+
+```bash
+docker compose up -d --wait bot
+```
+
+Храните мастер-ключ отдельно от копий базы. Для восстановления остановите бот, сохраните текущую базу отдельной копией, восстановите согласованный файл в `/data/sqlite3.db` с UID 1000 и правами 0600, не оставляя WAL/SHM от другой копии. Используйте тот же мастер-ключ. Для возврата к 1.0 нужен её собственный предмиграционный снимок и прежнее окружение, включая Redis; сообщения после снимка могут требовать сверки.
+
+## Устранение ошибок
+
+| Ошибка | Действие |
+| :--- | :--- |
+| `Missing required secret file` | Создать оба непустых файла в `secrets/`. |
+| `CREDENTIALS_MASTER_KEY must be 64 hex characters` | Проверить формат ключа, не раскрывая значение. Не менять существующий действующий ключ. |
+| `EACCES`, `SQLITE_CANTOPEN` | Проверить владельца UID 1000, права секретов и тома. |
+| `ZULIP_ALLOWED_REALMS must contain HTTPS origins` | Настроить корректный HTTPS allowlist в `.env`. |
+| `LEGACY_REALM_NOT_ALLOWED` | Добавить разрешённый адрес старого Zulip и повторить импорт. |
+| `SOURCE_IS_NEW_FORMAT` | Использовать штатное восстановление новой базы, а не импорт 1.0. |
+| `LEGACY_SNAPSHOT_REQUIRED` | Подготовить отдельный согласованный снимок без WAL/journal. |
+| `401 Unauthorized` | Проверить действительность токена или API-ключа. |
+| `409 Conflict` | Остановить второй экземпляр Telegram-бота с тем же токеном. |
+| `signals[0] is not of type AbortSignal` | Обновить main и пересобрать образ: исправление совместимости Long Polling входит в актуальный код. |
+| `startup_failed` / restart loop | Остановить бот, проверить секреты, allowlist, доступ к сети и SQLite. Не удалять том. |
+
+Для первичной диагностики:
+
+```bash
+docker compose ps
+docker compose logs --tail=100 bot
+docker inspect --format '{{.RestartCount}}' "$(docker compose ps -q bot)"
+```
+
+Журналы преднамеренно не содержат исходные API-ошибки с секретами. Не публикуйте необработанные исключения, токены, API-ключи или содержимое базы. Предупреждения `notification_delivery_failed`, `zulip_poll_failed` и подобные в выводе `npm test` относятся к искусственно созданным отказам, если тесты завершились успешно.
+
+## Безопасность и ограничения
+
+- API-ключи, сессии и краткосрочный кэш сообщений защищены AES-256-GCM. Кэш хранит текущую страницу с TTL 10 минут; контексты сессий и кэша разделены по пользователям. Метаданные SQLite и старые открытые резервные копии не зашифрованы целиком.
+- HTTPS allowlist работает fail-closed; перенаправления запрещены. Лимиты запросов и размера HTTP-ответа ограничивают нагрузку. Telegram API имеет тайм-аут 20 секунд, long polling — 75, Zulip — 15.
+- Контейнер запускается под UID 1000 с read-only root filesystem, `cap_drop: ALL`, `no-new-privileges`. Логи ротируются по 10 МБ, три файла. Docker Secrets уменьшают утечки через окружение, но не защищают от администратора хоста.
+- Неоднозначные доставки не повторяются автоматически. Завершённые/отклонённые задания хранятся до 7 дней с ограничением числа записей; неподтверждённые операции сохраняются до безопасной сверки. При заполнении лимита отслеживания отправка новых уведомлений ограничивается.
+- `/unregister` удаляет связанные данные и ставит известные уведомления в очередь удаления. Telegram может не разрешить удаление старых сообщений (обычно старше 48 часов).
+- Telegram-чаты с ботом не являются сквозно зашифрованными. Текст передаётся Telegram при отправке, API-ключи вводятся через чат. Учитывайте корпоративную политику безопасности.
+- Автоматической ротации мастер-ключа, полной защиты от администратора хоста, внешнего аварийного мониторинга и гарантированной доставки exactly-once нет.
+
+## Разработка
+
+Для локального запуска Node.js требуется версия ≥22; в Docker используется Node.js 24. Секреты можно передать через `CREDENTIALS_MASTER_KEY_FILE` и `TG_BOT_KEY_FILE` либо через переменные окружения (но не оба источника одновременно). Настройте allowlist и отдельный тестовый токен, не используйте production-базу для разработки.
 
 ```bash
 npm ci
@@ -43,52 +446,22 @@ docker build -t zulip-telegram-bridge:local .
 docker run --rm --network none zulip-telegram-bridge:local npm test
 ```
 
-Health: /healthz; Prometheus text metrics: /metrics (bound to localhost on the host). The default scheduler limits parallel requests and backs off on transient Zulip errors. Direct API calls have request timeouts. Unknown delivery outcomes are held as uncertain instead of automatically sending duplicates. Operators must reconcile uncertain deliveries; Telegram has no universal idempotency key. A capped unread scan and status confirmation protect against false deletions. The initial account-deactivation scan establishes a baseline and does not announce pre-existing inactive accounts.
+Тесты включают шифрование, сохранение сессий, привязку ответов, дедупликацию, лимиты, строгий allowlist, очистку данных, диагностику, совместимость AbortController и миграцию legacy SQLite. API заменяются тестовыми ответами; отдельный тест Long Polling использует локальный HTTP-сервер.
 
-GitLab CI runs tests and npm audit; the manual Docker build job requires a Docker-enabled runner. Production rollout is not automatic. The old systemd/cron examples are legacy only; do not combine them with Compose. For migration failure, stop the new service and restore the pre-upgrade database and old deployment with its old Redis. Messages sent after the backup may require reconciliation.
-
-## Diagnostics and custom replies
-
-Select Diagnostics (/diagnostics), then enter a local time such as 09:00 Europe/Samara. The timezone is optional; the default is DIAGNOSTIC_TIMEZONE. The schedule and last delivered day are persisted in SQLite. Current status (/diagnosticsnow) returns an immediate report; /diagnosticsoff disables the subscription. Only verified registered Zulip users are eligible. Set DIAGNOSTIC_USER_IDS to a comma-separated list of Telegram user IDs to restrict server diagnostics to administrators.
-
-Samples are collected approximately every 30 seconds; five-minute RSS/heap samples are retained for seven days. The report includes uptime, current/peak RSS, same-process 24h RSS change when available, V8 heap, external memory, memory limit, CPU, event-loop p99, free disk space, SQLite size, registered/verified user counts, active API requests, polling cycles and delivery/error counts. Counters are since process start. Warnings require two matching samples: 85% container memory, 80% V8 heap, event-loop p99 above 500ms, disk usage at least 90% or less than 256 MiB free, polling over 300s, 24h RSS growth of at least 128 MiB, API error rate at least 50% in a sample with at least five requests, or delivery issues. Lag, poll stall and RSS growth thresholds are configurable. Alerts are sent on state changes, with recovery and restart notices. Scheduled reports are retried after failure; a late report is sent if the bot resumes on the same local calendar day. Telegram delivery cannot be guaranteed during a complete crash, network failure or abrupt OOM; restart notices are sent after the bot comes back. An ambiguous Telegram send may cause a repeated report.
-
-The default OK-hand reaction is replaced by Reply, while the quick text OK reply and thumbs-up reaction remain. Tap Reply on a notification, enter text in the bot's forced-reply prompt and send. The target and prompt are persisted in the encrypted session; the draft is valid for 15 minutes and only an explicit Telegram reply to the prompt or original notification is accepted. /cancel abandons the draft. The reply is sent to the original Zulip conversation/topic with a quote. Only after confirmed submission does the bot mark the original message read. It removes the user's Telegram reply, the bot prompt and the original notification where Telegram permits deletion. If marking read or deletion fails, a durable job retries cleanup without resending the reply. A rejected reply stays unread and the draft remains open. Ambiguous submissions are not automatically resent; check Zulip before any manual action. Old notifications retain their existing inline buttons until replaced; newly delivered notifications have the new layout.
-
-The Compose deployment defaults to a 512 MiB memory limit and a 384 MiB V8 old-generation heap cap; adjust BOT_MEMORY_LIMIT and BOT_HEAP_MB together for the actual workload. Docker JSON logs rotate at 10 MB, keeping three files. A Docker memory limit does not fix a leak; observe RSS trends and tune after a soak test. Fatal process events are logged without raw API errors or credentials. Telegram API calls have a 20-second deadline (75 seconds for long polling); Zulip calls have a 15-second deadline.
-
-## Security hardening (selected audit findings)
-
-### Deployment secrets (SEC-05)
-
-Compose mounts `secrets/master_key` and `secrets/telegram_bot_token` as read-only files under /run/secrets. They are excluded from Git and the image build context. Create the files on the deployment host, not in GitLab. For an existing installation **reuse the exact existing master key**; do not generate a replacement. Back up the database and existing master key before migration. Copy the existing token into the other file and remove both values from .env. Do not copy secret files into a Docker image or paste their contents into logs.
-
-Example for a normal Linux Docker Engine without user namespace remapping (container UID 1000):
-
-```bash
-mkdir -p secrets
-chmod 700 secrets
-# Fresh database only: generate the master key without printing it.
-# For an existing database, populate the file using the existing key instead.
-umask 077
-# node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))" > secrets/master_key
-# Populate telegram_bot_token securely using your password manager or a local editor.
-sudo chown 1000:1000 secrets/master_key secrets/telegram_bot_token
-sudo chmod 400 secrets/master_key secrets/telegram_bot_token
-./deploy.sh
+```text
+.
+├── app.js                  # Точка входа / --import-legacy
+├── compose.yaml            # Контейнер, том и secrets
+├── deploy.sh               # Сборка, тесты, импорт и запуск
+├── .env.example            # Параметры конфигурации
+├── helpers/runtime/        # Шифрование, миграция, диагностика, лимиты
+├── helpers/zulip/           # Zulip REST API
+├── helpers/app/             # Обработчики Telegram и уведомлений
+├── dialogBranches/         # Диалоги регистрации и настроек
+├── tools/legacy-redis/      # Необязательный импорт старых сессий
+└── tests/                  # Автоматизированные тесты
 ```
 
-With rootless Docker/user namespace remapping, adjust host UID ownership to the effective mapped UID. With Docker Desktop on Windows, restrict NTFS access to your account and ensure the mounted files are readable by the container; Linux chmod commands are not applicable directly on NTFS. Compose file secrets are bind-mounted files, not Swarm encrypted secret storage. Host/Docker administrators can still access them. The deploy script validates readability without printing secret contents. For direct Node execution or the legacy import utility use CREDENTIALS_MASTER_KEY_FILE and TG_BOT_KEY_FILE pointing to accessible files; environment values remain supported as a non-Compose fallback, but setting both a file and a nonempty direct value is rejected. Keep the master key backup separate from database backups.
+---
 
-### Selected safeguards
-
-- SEC-01: replies must explicitly reference the active prompt or original notification and the notification must still belong to the same user/account. A reply draft is valid for 15 minutes. Registration retention is unchanged.
-- SEC-02: no unbounded per-user work queue. One active handler per user; at most 16 concurrent user handlers, 20 incoming updates/minute per user, 300/minute globally by default. Verification defaults to 5/10 minutes, current diagnostics to 3/minute and replies to 15/minute. Overflow is rejected with bounded feedback; clients may retry. The Zulip HTTP client accepts at most 8 concurrent requests. Rate counters are in memory and reset on process restart.
-- SEC-03: HTTP response body cap defaults to 4 MiB (including streamed responses); one unread page of 100 messages at a time; max 20 notifications per user per cycle. The per-user cursor is persisted and cycles through older pages. The encrypted unread snapshot contains the currently processed page, not an unlimited archive. There is no immediate decrypt/reparse of the saved page.
-- SEC-04: ZULIP_ALLOWED_REALMS must be a nonempty comma-separated list of exact HTTPS origins; invalid configuration aborts production startup. HTTP and redirects are rejected.
-- SEC-10: custom replies, quick replies, reactions and read actions share durable jobs; only configured callback actions are accepted (including the legacy OK-hand action). After a confirmed write, cleanup retries do not repeat the write. Unknown outcomes are not replayed automatically.
-- SEC-11: unregister removes the user, credentials, language, subscriptions, cursor, cached messages and dialog, and queues known Telegram message IDs for deletion. Telegram may refuse deletion of messages older than 48 hours; already untracked messages and historical backups cannot be erased by the bot.
-- SEC-13: maintenance processes queued Telegram cleanup for up to 48 hours, retains completed/definitely failed reply records for up to 7 days and at most 200 per state/user, clears failed/uncertain reply payloads, and reconciles failed/uncertain delivery tombstones only after positive read confirmation. Unresolved unread tombstones remain (to avoid duplicates); per-user tracking is capped at MAX_TRACKED_PER_USER (default 10000) and new notifications stop at that limit until reconciliation frees capacity. Member events expire after 30 days; abandoned realms with no registered account are pruned. Diagnostic reports show cleanup and tracking-limit indicators. No blind resend of ambiguous operations.
-- SEC-15: the existing diagnostics includes background job stalls/failures, stale Telegram polling, lack of successful Zulip polling, rejected updates and cleanup counts. /healthz reflects the same subsystem checks; a remote outage is not a reason to blindly restart the process.
-
-The selected exclusions from the audit are unchanged: Telegram credential entry, diagnostic access policy, credential encryption format, key rotation, registration retention and realm-wide deactivation notifications. The short reply-specific deadline is part of SEC-01, not a global session TTL.
+**Zulip ↔ Telegram Bridge** · v1.1.0 · ISC (по `package.json`)

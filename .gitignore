@@ -12,3 +12,9 @@ coverage/
 *.log
 
 /secrets/
+
+# Local migration snapshots and database backups
+/migration/
+/backups/
+*.sqlite3
+*.sqlite3-*

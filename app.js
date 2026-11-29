@@ -88,7 +88,8 @@ async function main(){
   } catch { log('warn','command_menu_update_failed'); }
   await bot.launch({},()=>{ready=true;schedule(processAllUsers,5000);schedule(getFiredUsers,3600000,'members');schedule(diagnostics.collect,30000,'diagnostic_collect');schedule(diagnostics.tick,30000,'diagnostic_delivery');schedule(replyJobs.retry,30000,'reply_retry');schedule(require('./helpers/runtime/maintenance').cleanup,30000,'maintenance');log('info','bot_started');});
 }
-if(require.main===module){
+if(require.main===module&&process.argv[2]==='--import-legacy'){require('./helpers/runtime/importLegacy').cli(process.argv[3]);}
+else if(require.main===module){
   process.on('uncaughtExceptionMonitor',(_error,origin)=>log('error','fatal_process_error',{origin}));
   main().catch(()=>{log('error','startup_failed');process.exit(1);});
 }
